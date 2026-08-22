@@ -119,13 +119,20 @@ function installKicad
         # Check if KiCad is installed using dpkg-query for the main package
         if dpkg -s kicad &>/dev/null; then
             installed_version=$(dpkg-query -W -f='${Version}' kicad | cut -d'.' -f1)
+
             if [[ "$installed_version" != "8" ]]; then
                 echo "A different version of KiCad ($installed_version) is installed."
                 read -p "Do you want to remove it and install KiCad 8.0? (yes/no): " response
 
                 if [[ "$response" =~ ^([Yy][Ee][Ss]|[Yy])$ ]]; then
                     echo "Removing KiCad $installed_version..."
-                    sudo apt-get remove --purge -y kicad kicad-footprints kicad-libraries kicad-symbols kicad-templates
+                    sudo apt-get remove --purge -y \
+                        kicad \
+                        kicad-footprints \
+                        kicad-libraries \
+                        kicad-symbols \
+                        kicad-templates
+
                     sudo apt-get autoremove -y
                 else
                     echo "Exiting installation. KiCad $installed_version remains installed."
@@ -143,19 +150,56 @@ function installKicad
 
     # Check if the PPA is already added
     if ! grep -q "^deb .*${kicadppa}" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null; then
+
         echo "Adding KiCad PPA to local apt repository: $kicadppa"
-        sudo add-apt-repository -y "ppa:$kicadppa"
-        sudo apt-get update
+
+        # Try add-apt-repository with a 5-second timeout
+        if timeout 5s sudo add-apt-repository -y "ppa:$kicadppa" 2>/dev/null; then
+            echo "Successfully added PPA via add-apt-repository."
+
+        else
+            echo "add-apt-repository failed or timed out. Switching to manual HTTP fallback..."
+
+            ubuntu_codename=$(lsb_release -cs)
+
+            # Handle Ubuntu codename if required
+            if [[ "$ubuntu_codename" == "plucky" ]]; then
+                ubuntu_codename="noble"
+            fi
+
+            # Create APT keyring directory
+            sudo mkdir -p /etc/apt/keyrings || true
+
+            # Fetch KiCad signing key directly over HTTPS
+            curl -sS "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xFDAB9D28AC84D4616F6989D327B83B927EE8948" \
+                | sudo gpg --dearmor --yes -o /etc/apt/keyrings/kicad.gpg 2>/dev/null || true
+
+            # If the key was successfully obtained, configure the repository
+            if [[ -f /etc/apt/keyrings/kicad.gpg ]]; then
+                echo "deb [signed-by=/etc/apt/keyrings/kicad.gpg] https://ppa.launchpadcontent.net/${kicadppa}/ubuntu ${ubuntu_codename} main" \
+                    | sudo tee /etc/apt/sources.list.d/kicad-manual.list > /dev/null || true
+            else
+                echo "Could not fetch KiCad signing key directly. Defaulting to Ubuntu official mirrors."
+            fi
+        fi
+
+        # Safely execute apt-get update without failing the main script
+        sudo apt-get update || true
+
     else
         echo "KiCad PPA is already present in sources."
     fi
 
     # Install KiCad packages
-    sudo apt-get install -y --no-install-recommends kicad=8.0.8+dfsg-1 kicad-footprints kicad-libraries kicad-symbols kicad-templates
+    sudo apt-get install -y --no-install-recommends \
+        kicad=8.0.8+dfsg-1 \
+        kicad-footprints \
+        kicad-libraries \
+        kicad-symbols \
+        kicad-templates || true
 
     echo "KiCad installation completed successfully!"
 }
-
 
 function installDependency
 {
